@@ -103,3 +103,27 @@ test('两位年份和今年/明年也算写明年份：不存在的日期返回 
   assert.equal(resolveChineseTime('明年2月29日下午3点', NOW), null);
   assert.equal(resolveChineseTime('28年2月29日下午3点', NOW), '2028-02-29T15:00:00+08:00');
 });
+
+// 日期后面紧跟时段词/约/星期/PM、区间、一刻、相邻两个钟点：旧代码把日期丢了（落到当天或锚点），钟点也不对。
+test('日期后带「晚/早/约/周X/PM」前缀：日期保留，钟点正确', () => {
+  const cases: Array<[string, string]> = [
+    ['9月9日晚7点', '2026-09-09T19:00:00+08:00'],
+    ['9月9号周三晚7点', '2026-09-09T19:00:00+08:00'],
+    ['9月9日 早8点', '2026-09-09T08:00:00+08:00'],
+    ['9月9日 PM3:00', '2026-09-09T15:00:00+08:00'],
+    ['9月9日9:00PM', '2026-09-09T21:00:00+08:00'],
+    ['9月9日约3点', '2026-09-09T03:00:00+08:00'],
+    ['9月9日晚7:30', '2026-09-09T19:30:00+08:00'],
+  ];
+  for (const [text, expected] of cases) {
+    assert.equal(resolveChineseTime(text, NOW), expected, text);
+  }
+});
+
+test('区间只取起点；一刻/三刻；相邻两个钟点取第一个', () => {
+  assert.equal(resolveChineseTime('9月9日至10日晚上7点', NOW), '2026-09-09T19:00:00+08:00');
+  assert.equal(resolveChineseTime('下午3点到9月10日上午10点', NOW), '2026-08-27T15:00:00+08:00');
+  assert.equal(resolveChineseTime('9月9日下午三点一刻', NOW), '2026-09-09T15:15:00+08:00');
+  assert.equal(resolveChineseTime('9月9日下午三点三刻', NOW), '2026-09-09T15:45:00+08:00');
+  assert.equal(resolveChineseTime('9点 10点', NOW), '2026-08-28T09:00:00+08:00');
+});

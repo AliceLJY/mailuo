@@ -69,6 +69,8 @@ const chineseNumberCharacterPattern = /[0-9〇零一二两三四五六七八九�
 const timeContinuationPattern =
   /^(?:凌晨|早上|早晨|清晨|上午|中午|下午|晚上|今晚|明晚|傍晚|晚间|夜里|[0-9〇零一二两三四五六七八九十]{1,4}(?::\d{1,2})?|[0-9〇零一二两三四五六七八九十]{1,4}(?:点|时))/u;
 const dateTailBoundaryPattern = /^[,，.。!！?？:：;；、)）\]】}"”'’]/u;
+// 日期后紧跟的时段词、「约」、星期、AM/PM、区间连接词也算日期的合法收尾（9月9日晚7点、9月9号周三、9月9日PM3:00、9月9日至10日）。
+const dateTailWordPattern = /^(?:早|晚|约|大约|周|星期|至|到|pm|am|p\.m\.|a\.m\.)/iu;
 
 function normalizeTimeText(value: string): string {
   return value
@@ -184,11 +186,19 @@ function getWeekdayDelta(
 }
 
 function detectPeriod(text: string): Period | null {
+  if (/(?:pm|p\.m\.)(?=\d)|\d(?:pm|p\.m\.)/iu.test(text)) {
+    return 'afternoon';
+  }
+
+  if (/(?:am|a\.m\.)(?=\d)|\d(?:am|a\.m\.)/iu.test(text)) {
+    return 'morning';
+  }
+
   if (text.includes('凌晨')) {
     return 'dawn';
   }
 
-  if (text.includes('早上') || text.includes('早晨') || text.includes('清晨') || text.includes('上午')) {
+  if (text.includes('早上') || text.includes('早晨') || text.includes('清晨') || text.includes('上午') || text.includes('早')) {
     return 'morning';
   }
 
@@ -206,7 +216,8 @@ function detectPeriod(text: string): Period | null {
     text.includes('明晚') ||
     text.includes('傍晚') ||
     text.includes('晚间') ||
-    text.includes('夜里')
+    text.includes('夜里') ||
+    text.includes('晚')
   ) {
     return 'evening';
   }
@@ -295,7 +306,7 @@ function parseTime(text: string): ParsedTime | null {
   }
 
   const clockPattern =
-    /([0-9〇零一二两三四五六七八九十]{1,4})(?:点|时)(?:(半)|([0-9〇零一二两三四五六七八九十]{1,4})分?)?/gu;
+    /([0-9〇零一二两三四五六七八九十]{1,4})(?:点|时)(?:(半|一刻|三刻)|([0-9〇零一二两三四五六七八九十]{1,4})(?![0-9〇零一二两三四五六七八九十点时])分?)?/gu;
   let sawClockCandidate = false;
 
   for (const clockMatch of text.matchAll(clockPattern)) {
@@ -311,7 +322,9 @@ function parseTime(text: string): ParsedTime | null {
 
     sawClockCandidate = true;
     const parsedHour = parseChineseNumber(hourToken);
-    const parsedMinute = clockMatch[2] ? 30 : parseChineseNumber(clockMatch[3] ?? '0');
+    const parsedMinute = clockMatch[2]
+      ? { 半: 30, 一刻: 15, 三刻: 45 }[clockMatch[2]] ?? 30
+      : parseChineseNumber(clockMatch[3] ?? '0');
 
     if (parsedHour == null || parsedMinute == null) {
       continue;
@@ -483,7 +496,11 @@ function hasDateTailBoundary(text: string, endIndex: number): boolean {
 
   const rest = text.slice(endIndex);
 
-  return dateTailBoundaryPattern.test(rest) || timeContinuationPattern.test(rest);
+  return (
+    dateTailBoundaryPattern.test(rest) ||
+    timeContinuationPattern.test(rest) ||
+    dateTailWordPattern.test(rest)
+  );
 }
 
 function hasWeekdayMatchBoundary(text: string, matchIndex: number): boolean {
@@ -638,8 +655,27 @@ function combineDateAndTime(
   };
 }
 
+// 「X至Y」「X到Y」区间只取起点：起点没有钟点时（9月9日至10日晚上7点），从终点借钟点，
+// 终点开头的日期（10日）不借。
+function pickRangeStart(normalized: string): string {
+  const parts = normalized.split(/至|到/u);
+
+  if (parts.length !== 2 || !parts[0] || !parts[1]) {
+    return normalized;
+  }
+
+  const [head, tail] = parts;
+  const hasClock = (value: string) => /\d{1,2}:\d{1,2}|[0-9〇零一二两三四五六七八九十]{1,4}(?:点|时)/u.test(value);
+
+  if (hasClock(head)) {
+    return head;
+  }
+
+  return head + tail.replace(/^(?:[0-9〇零一二两三四五六七八九十]{1,4}月)?[0-9〇零一二两三四五六七八九十]{1,4}(?:日|号)/u, '');
+}
+
 export function resolveChineseTime(timeText: string, now: Date): string | null {
-  const normalized = normalizeTimeText(timeText);
+  const normalized = pickRangeStart(normalizeTimeText(timeText));
 
   if (!normalized) {
     return null;
