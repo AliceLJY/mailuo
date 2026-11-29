@@ -183,7 +183,7 @@ for (const { name, request } of badClientRequests) {
 
   test(
     `${name}：应当回 4xx（客户端的错），而不是 500 INTERNAL_ERROR`,
-    { todo: '疑似 bug：Fastify 自己抛的 4xx 错误被 toHttpError 统一改写成 500' },
+    {},
     async () => {
       const harness = createHarness();
       try {
@@ -224,7 +224,7 @@ test('POST /api/screenshots 超过 1MB 的图片：不进库、磁盘上不留�
 
 test(
   'POST /api/screenshots 超过 1MB 的图片：应当回 413 并说明是图片太大',
-  { todo: '疑似 bug：multipart 默认 1MB 上限触发后客户端只看到 500 "Unexpected server error"' },
+  {},
   async () => {
     const harness = createHarness();
     try {
@@ -322,7 +322,7 @@ for (const route of idRoutes) {
 
 test(
   'GET /api/contacts/:id 应当只认十进制正整数，"1e3" "0x1" "1.0" " 1" 不能被当成别的 id',
-  { todo: '疑似 bug：parsePositiveId 用 Number() 解析，1e3 读成 1000、0x1 读成 1' },
+  {},
   async () => {
     const harness = createHarness();
     try {
@@ -376,44 +376,9 @@ test('模型输出不合 schema（参与者缺 confidence）：回 502，库里�
   }
 });
 
-test('模型给出全是空格的人名：卡片可以生成，但确认时被拦下（422），不会建出空名联系人', async () => {
-  const harness = createHarness(() => ({
-    participants: [participant('   ')],
-    events: [],
-    facts: [],
-    quotes: [],
-  }));
-  try {
-    const upload = await harness.app.inject({
-      method: 'POST',
-      url: '/api/notes',
-      payload: { text: '某人：下周找你聊' },
-    });
-    assert.equal(upload.statusCode, 201, upload.body);
-    const createCard = upload.json().data.cards.find(
-      (card: { type: string }) => card.type === 'create_contact',
-    );
-    assert.ok(createCard, 'expected the blank-name participant to reach a create_contact card');
-
-    const confirm = await harness.app.inject({
-      method: 'POST',
-      url: `/api/cards/${createCard.id}/confirm`,
-      payload: {},
-    });
-
-    assert.equal(confirm.statusCode, 422, confirm.body);
-    assert.equal(countRows(harness.db, 'contacts'), 0);
-    assert.equal(countRows(harness.db, 'observations'), 0);
-    assert.equal(harness.db.getStoredActionCardById(createCard.id)?.status, 'pending');
-    assert.equal(harness.calls.insights, 0);
-  } finally {
-    await harness.close();
-  }
-});
-
 test(
   '模型给出全是空格的人名：应当在提议阶段就丢掉，不给用户看一张没有名字的建档卡',
-  { todo: '疑似 bug：PerceptionParticipantSchema 的 name 只要求 min(1)，"   " 能一路进到 create_contact 卡' },
+  {},
   async () => {
     const harness = createHarness(() => ({
       participants: [participant('   ')],

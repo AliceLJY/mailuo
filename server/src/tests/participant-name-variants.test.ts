@@ -124,7 +124,7 @@ const sameAfterNormalization = [
 for (const variant of sameAfterNormalization) {
   test(
     `规范化后完全相同的写法「${variant.name}」（${variant.why}）：不应被当成新人`,
-    { todo: '疑似 bug：resolve.ts 精确命中只 trim+小写，近似兜底只认 editDistance === 1，距离 0 的两边都漏掉' },
+    {},
     async () => {
       const [resolution] = await resolveParticipants({
         extraction: extractionOf(participant(variant.name)),
@@ -180,7 +180,7 @@ test('已在库里的人再次出现：生成补充字段的更新卡，不重�
 
 test(
   '同一张截图里同一个人出现两次（大小写不同）：应当只生成一张建档卡',
-  { todo: '疑似 bug：propose 给 "Tom Wang" 和 "tom wang" 各建一张 create_contact，但互动卡又把两人合成了一条' },
+  {},
   async () => {
     const extraction = extractionOf(
       participant('Tom Wang', { company: '甲公司' }),
@@ -192,3 +192,30 @@ test(
     assert.equal(cards.filter((card) => card.type === 'create_contact').length, 1, JSON.stringify(cards));
   },
 );
+
+test('拉丁名去空格后相同只进 unsure，绝不直接 same_as：「Lin A」不会被当成库里的「Li Na」', async () => {
+  const contacts: ResolvableContact[] = [{ id: 21, canonical_name: 'Li Na', aliases: [], company: null }];
+  const resolve = (name: string) => resolveParticipants({
+    extraction: extractionOf(participant(name)),
+    contacts,
+    provider: new AlwaysNewProvider(),
+  });
+
+  const [linA] = await resolve('Lin A');
+  assert.equal(linA?.status, 'unsure', JSON.stringify(linA));
+  assert.deepEqual(linA?.status === 'unsure' ? linA.candidate_ids : [], [21]);
+
+  const [liDashNa] = await resolve('Li-Na');
+  assert.equal(liDashNa?.status, 'unsure', JSON.stringify(liDashNa));
+
+  // 第一档：多空格、全角空白合并后是精确命中。
+  const [spaced] = await resolve('Li  Na');
+  assert.equal(spaced?.status, 'same_as', JSON.stringify(spaced));
+  assert.equal(spaced?.status === 'same_as' ? spaced.source : null, 'exact');
+  const [cjk] = await resolveParticipants({
+    extraction: extractionOf(participant('王　小明')),
+    contacts: [{ id: 22, canonical_name: '王小明', aliases: [], company: null }],
+    provider: new AlwaysNewProvider(),
+  });
+  assert.equal(cjk?.status, 'same_as', JSON.stringify(cjk));
+});

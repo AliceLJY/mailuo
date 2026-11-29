@@ -355,6 +355,10 @@ function parseTime(text: string): ParsedTime | null {
   return null;
 }
 
+const explicitYearDigits: Record<string, string> = {
+  〇: '0', 零: '0', 一: '1', 二: '2', 三: '3', 四: '4', 五: '5', 六: '6', 七: '7', 八: '8', 九: '9',
+};
+
 function pickAbsoluteMonthDay(
   month: number,
   day: number,
@@ -509,7 +513,21 @@ function parseCalendarDate(
     }
 
     if (month != null) {
-      return month >= 1 && month <= 12 ? pickAbsoluteMonthDay(month, day, current) : null;
+      if (month < 1 || month > 12) {
+        return null;
+      }
+
+      // 文本写明了年份：那天不存在就是不存在，不往后找别的年份；只有不带年份的月日才往后找。
+      const explicitYearMatch = /(\d{4}|[〇零一二三四五六七八九]{4})年\s*$/u.exec(text.slice(0, matchIndex));
+
+      if (explicitYearMatch) {
+        const explicitYear = Number(
+          Array.from(explicitYearMatch[1], (digit) => explicitYearDigits[digit] ?? digit).join(''),
+        );
+        return isValidDate(explicitYear, month, day) ? { year: explicitYear, month, day } : null;
+      }
+
+      return pickAbsoluteMonthDay(month, day, current);
     }
 
     return pickNearestFutureDayOfMonth(day, current);

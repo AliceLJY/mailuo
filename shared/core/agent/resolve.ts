@@ -9,6 +9,7 @@ import {
   editDistance,
   normalizeComparableText,
   normalizeContactText,
+  normalizeNameKey,
 } from '../text/compare.ts';
 import type { MeetingKind } from '../../types.ts';
 
@@ -268,14 +269,14 @@ function findExactMatches(
   participantName: string,
   contacts: ResolvableContact[],
 ): ResolvableContact[] {
-  const normalizedParticipantName = normalizeComparableText(participantName);
+  const normalizedParticipantName = normalizeNameKey(participantName);
   const matches = contacts.filter((contact) => {
-    if (normalizeComparableText(contact.canonical_name) === normalizedParticipantName) {
+    if (normalizeNameKey(contact.canonical_name) === normalizedParticipantName) {
       return true;
     }
 
     return contact.aliases.some(
-      (alias) => normalizeComparableText(alias) === normalizedParticipantName,
+      (alias) => normalizeNameKey(alias) === normalizedParticipantName,
     );
   });
 
@@ -304,7 +305,9 @@ function findNearMatches(
         return false;
       }
 
-      return editDistance(normalizedParticipantName, normalizedContactName) === 1;
+      // 距离 0（去空格去标点后相同，如「Tom·Wang」「Li-Na」）只进 unsure，不直接当同一个人：
+      // 「Li Na」与「Lin A」去空格后都是 lina，却是两个人。
+      return editDistance(normalizedParticipantName, normalizedContactName) <= 1;
     }),
   );
 }

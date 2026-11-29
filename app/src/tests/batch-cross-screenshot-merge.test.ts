@@ -174,7 +174,7 @@ test("批内临时联系人的 id 是负数，但不会泄漏进存下来的卡�
 
 test(
   "OCR 把「王小明」读成「王 小明」：第二张不应再建一张新档",
-  { todo: "疑似 bug：和服务端同一处（shared/core/agent/resolve.ts），规范化后完全相同的名字既不算精确命中也进不了近似兜底" },
+  {},
   async () => {
     const batch = createBatch(new FixedDecisionProvider({ decision: "new" }));
     await batch.upload(extractionOf(participant("王小明", { company: "甲公司" })));

@@ -35,7 +35,8 @@ export function isSelfName(value: string, selfNames: readonly string[] = []): bo
 }
 
 const PerceptionParticipantObjectSchema = z.object({
-  name: z.string().min(1),
+  // 不用 .trim()：保留模型给的原始写法；全空白的名字由 refine 拒绝（整体解析前已先过滤掉）。
+  name: z.string().min(1).refine((value) => value.trim().length > 0),
   is_self: z.boolean(),
   role: z.enum(['speaker', 'mentioned']).optional(),
   speech_act: z.enum(['initiate', 'respond']).optional(),
@@ -93,8 +94,23 @@ export const PerceptionQuoteSchema = z.object({
   source_quote: z.string().min(1),
 }).strict();
 
+// 名字全是空白的参与者没有意义：丢掉它，而不是让整次识别因 name 校验失败。
+function dropBlankNamedParticipants(value: unknown): unknown {
+  if (!Array.isArray(value)) {
+    return value;
+  }
+
+  return value.filter(
+    (participant) =>
+      !(isRecord(participant) && typeof participant.name === 'string' && participant.name.trim() === ''),
+  );
+}
+
 export const PerceptionResultSchema = z.object({
-  participants: z.array(PerceptionParticipantSchema).default([]),
+  participants: z.preprocess(
+    dropBlankNamedParticipants,
+    z.array(PerceptionParticipantSchema).default([]),
+  ),
   events: z.array(PerceptionEventSchema).default([]),
   facts: z.array(PerceptionFactSchema).default([]),
   quotes: z.array(PerceptionQuoteSchema).default([]),

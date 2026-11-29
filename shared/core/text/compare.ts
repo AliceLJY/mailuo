@@ -2,6 +2,18 @@ export function normalizeComparableText(value: string): string {
   return value.trim().toLocaleLowerCase();
 }
 
+// 人名「第一档」归一化：可当精确命中。NFKC（全角转半角）+ 小写 + trim + 连续空白合并成一个空格；
+// 纯汉字名字再去掉中间所有空白（OCR 常把「王小明」读成「王 小明」）。
+// 拉丁名不去空格：「Li Na」和「Lin A」不能因此变成同一个人。
+export function normalizeNameKey(value: string): string {
+  const collapsed = value.normalize('NFKC').toLocaleLowerCase().replace(/\s+/gu, ' ').trim();
+  const withoutSpaces = collapsed.replace(/\s+/gu, '');
+
+  return withoutSpaces.length > 0 && /^\p{Script=Han}+$/u.test(withoutSpaces)
+    ? withoutSpaces
+    : collapsed;
+}
+
 export function editDistance(left: string, right: string): number {
   const leftCharacters = Array.from(left);
   const rightCharacters = Array.from(right);

@@ -168,12 +168,41 @@ function buildOperationalHttpError(error: Error): HttpError | null {
   return null;
 }
 
+// Fastify 自己抛的 4xx（坏 JSON、错误 Content-Type、文件超限等）是客户端的错，保留状态码；
+// 提示用固定中文，不把框架的 error.message 原样回给客户端。
+function buildFastifyClientHttpError(error: Error): HttpError | null {
+  const statusCode = (error as { statusCode?: unknown }).statusCode;
+  const code = (error as { code?: unknown }).code;
+  // 只认 Fastify 自己的错误（code 以 FST_ 开头），避免吞掉业务层带 statusCode 的错误（如 ExecuteError 的 409）。
+  if (typeof code !== "string" || !code.startsWith("FST_")) {
+    return null;
+  }
+  if (typeof statusCode !== "number" || statusCode < 400 || statusCode > 499) {
+    return null;
+  }
+
+  if (code === "FST_REQ_FILE_TOO_LARGE" || statusCode === 413) {
+    return new HttpError(413, "图片太大，请压缩后重试", "PAYLOAD_TOO_LARGE");
+  }
+  if (statusCode === 406 || statusCode === 415) {
+    return new HttpError(statusCode, "请求的内容格式不受支持", "UNSUPPORTED_MEDIA_TYPE");
+  }
+  if (statusCode === 400) {
+    return new HttpError(400, "请求格式有误", "BAD_REQUEST");
+  }
+  return new HttpError(statusCode, "请求无法处理", "BAD_REQUEST");
+}
+
 function toHttpError(error: unknown): HttpError {
   if (error instanceof HttpError) {
     return error;
   }
 
   if (error instanceof Error) {
+    const fastifyClientError = buildFastifyClientHttpError(error);
+    if (fastifyClientError) {
+      return fastifyClientError;
+    }
     return buildOperationalHttpError(error) ?? new HttpError(500, "Unexpected server error", "INTERNAL_ERROR");
   }
 
@@ -238,7 +267,7 @@ function getPublicErrorMessage(error: unknown, fallbackMessage: string): string 
 }
 
 function parsePositiveId(rawValue: string | undefined, entityName: string): number {
-  const parsed = Number(rawValue);
+  const parsed = rawValue !== undefined && /^[1-9]\d*$/.test(rawValue) ? Number(rawValue) : Number.NaN;
 
   if (!Number.isSafeInteger(parsed) || parsed <= 0) {
     throw new HttpError(400, `Invalid ${entityName} id`, "INVALID_ID");

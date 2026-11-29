@@ -15,6 +15,7 @@ import {
   editDistance,
   normalizeComparableText,
   normalizeContactText,
+  normalizeNameKey,
   normalizedEditSimilarity,
   tokenize,
 } from '../text/compare.ts';
@@ -697,6 +698,23 @@ function collectFreeformNotes(
   }
 
   return { values, sourceQuotes };
+}
+
+function mergeCreateContactPayload(target: CreateContactPayload, extra: CreateContactPayload): void {
+  for (const field of ['company', 'title', 'phone', 'wechat_id'] as const) {
+    if (!target[field] && extra[field]) {
+      target[field] = extra[field];
+    }
+  }
+
+  if (extra.notes && !(target.notes ?? '').includes(extra.notes)) {
+    target.notes = target.notes ? `${target.notes}；${extra.notes}` : extra.notes;
+  }
+
+  const aliases = dedupeStrings([...(target.aliases ?? []), ...(extra.aliases ?? [])]);
+  if (aliases.length > 0) {
+    target.aliases = aliases;
+  }
 }
 
 function buildCreateContactPayload(
@@ -1968,9 +1986,10 @@ function proposeCardsInternal(
     }
     const absoluteAnchor = buildAbsoluteDateAnchor(absoluteDateMatch[1], now);
 
+    // 文字里写明了月和日而本地解析失败（9月31日这类不存在的日期）：不退回模型给的值，time_iso 置 null、保留 time_text。
     return {
       ...event,
-      time_iso: resolveChineseTime(absoluteTimeText, absoluteAnchor) ?? event.time_iso,
+      time_iso: resolveChineseTime(absoluteTimeText, absoluteAnchor) ?? null,
     };
   });
   const selfParticipantNames = buildSelfParticipantNames(participants);
@@ -2147,6 +2166,18 @@ function proposeCardsInternal(
       };
     }
 
+    // 同一张截图里同一个人写法不同（Tom Wang / tom wang）：按第一档归一化合并成一张建档卡。
+    const duplicateCard = cards.find(
+      (card): card is Extract<ActionCard, { type: 'create_contact' }> =>
+        card.type === 'create_contact' &&
+        normalizeNameKey(card.payload.name) === normalizeNameKey(createCard.payload.name),
+    );
+
+    if (duplicateCard) {
+      mergeCreateContactPayload(duplicateCard.payload, createCard.payload);
+      continue;
+    }
+
     cards.push(createCard);
   }
 
@@ -2174,7 +2205,7 @@ function proposeCardsInternal(
         return false;
       }
 
-      return normalizeComparableText(card.payload.name) === normalizeComparableText(candidate.participantName);
+      return normalizeNameKey(card.payload.name) === normalizeNameKey(candidate.participantName);
     })) {
       continue;
     }
