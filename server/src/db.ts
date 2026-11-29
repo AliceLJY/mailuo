@@ -15,6 +15,7 @@ import {
   type UpdateContactPayload,
 } from "../../shared/types.ts";
 import type { ExecuteStore } from "../../shared/core/agent/execute.ts";
+import { normalizeNameKey } from "../../shared/core/text/compare.ts";
 import type {
   InsightGenerationDb,
   InsightGenerationEntry,
@@ -320,7 +321,7 @@ function parseJsonArray<T>(value: string, fallback: T[]): T[] {
 }
 
 function normalizeLookupValue(value: string): string {
-  return value.trim().replace(/\s+/g, " ").toLowerCase();
+  return normalizeNameKey(value);
 }
 
 export class MailuoDb implements InsightGenerationDb, ExecuteStore {

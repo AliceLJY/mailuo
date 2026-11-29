@@ -15,6 +15,7 @@ import {
   editDistance,
   normalizeComparableText,
   normalizeContactText,
+  normalizeNameKey,
   normalizedEditSimilarity,
   tokenize,
 } from '../text/compare.ts';
@@ -25,7 +26,7 @@ import type {
   ParticipantResolution,
   ResolvableContact,
 } from './resolve.ts';
-import { resolveChineseTime } from './resolve-time.ts';
+import { hasImpossibleMonthDay, resolveChineseTime } from './resolve-time.ts';
 
 export type CardConfidence = 'high' | 'medium' | 'low';
 
@@ -319,13 +320,13 @@ function mergeMeetingParticipants(
   const merged = existing.map((participant) => ({ ...participant }));
 
   for (const participant of proposed) {
-    const normalizedName = normalizeComparableText(participant.name);
+    const normalizedName = normalizeNameKey(participant.name);
     const existingIndex = merged.findIndex((candidate) => {
       if (participant.contact_id != null && candidate.contact_id != null) {
         return candidate.contact_id === participant.contact_id;
       }
 
-      return normalizeComparableText(candidate.name) === normalizedName;
+      return normalizeNameKey(candidate.name) === normalizedName;
     });
 
     if (existingIndex === -1) {
@@ -467,9 +468,9 @@ function indexFactsBySubject(facts: PerceptionResult['facts']): Map<string, Perc
   const indexed = new Map<string, PerceptionFact[]>();
 
   for (const fact of facts) {
-    const list = indexed.get(normalizeComparableText(fact.subject_name)) ?? [];
+    const list = indexed.get(normalizeNameKey(fact.subject_name)) ?? [];
     list.push(fact);
-    indexed.set(normalizeComparableText(fact.subject_name), list);
+    indexed.set(normalizeNameKey(fact.subject_name), list);
   }
 
   return indexed;
@@ -483,9 +484,9 @@ function indexQuotesBySpeaker(quotes: PerceptionResult['quotes']): Map<string, P
       continue;
     }
 
-    const list = indexed.get(normalizeComparableText(quote.speaker_name)) ?? [];
+    const list = indexed.get(normalizeNameKey(quote.speaker_name)) ?? [];
     list.push(quote);
-    indexed.set(normalizeComparableText(quote.speaker_name), list);
+    indexed.set(normalizeNameKey(quote.speaker_name), list);
   }
 
   return indexed;
@@ -699,6 +700,68 @@ function collectFreeformNotes(
   return { values, sourceQuotes };
 }
 
+const contactFieldLabels = { company: '公司', title: '职务', phone: '电话', wechat_id: '微信号' } as const;
+
+function mergeCreateContactCards(
+  target: Extract<ActionCard, { type: 'create_contact' }>,
+  extra: Extract<ActionCard, { type: 'create_contact' }>,
+): void {
+  const payload = target.payload;
+  const conflicts: string[] = [];
+
+  // 显示名优先用 NFKC 后的写法（全角英文转半角）。
+  const nfkcNames = [payload.name, extra.payload.name].filter((name) => name === name.normalize('NFKC'));
+  payload.name = nfkcNames[0] ?? payload.name.normalize('NFKC');
+  // 纯汉字名优先用去掉中间空白的写法（王小明而不是王 小明）。
+  const compactName = payload.name.replace(/\s+/gu, '');
+  const compactCandidates = [payload.name, extra.payload.name].map((name) => name.normalize('NFKC').replace(/\s+/gu, ''));
+  if (/^\p{Script=Han}+$/u.test(compactName) && compactCandidates.includes(compactName)) {
+    payload.name = compactName;
+  }
+
+  for (const field of ['company', 'title', 'phone', 'wechat_id'] as const) {
+    const incoming = extra.payload[field];
+
+    if (!incoming) {
+      continue;
+    }
+
+    if (!payload[field]) {
+      payload[field] = incoming;
+    } else if (normalizeComparableText(payload[field]!) !== normalizeComparableText(incoming)) {
+      conflicts.push(`另一处写法给出的${contactFieldLabels[field]}：${incoming}`);
+    }
+  }
+
+  const noteParts = [payload.notes, extra.payload.notes, ...conflicts].filter(
+    (part): part is string => Boolean(part),
+  );
+  const notes = dedupeStrings(noteParts).join('；');
+  if (notes) {
+    payload.notes = notes;
+  }
+
+  const aliases = dedupeStrings([...(payload.aliases ?? []), ...(extra.payload.aliases ?? [])]);
+  if (aliases.length > 0) {
+    payload.aliases = aliases;
+  }
+
+  target.confidence = mergeConfidence([target.confidence, extra.confidence]);
+  target.source_quote = joinSourceQuotes([target.source_quote, extra.source_quote]);
+
+  // 任一边是 unsure 则整体 unsure，候选取并集。
+  if (target.disambiguation || extra.disambiguation) {
+    const candidates = new Map<number, ContactCandidate>();
+    for (const candidate of [
+      ...(target.disambiguation?.candidates ?? []),
+      ...(extra.disambiguation?.candidates ?? []),
+    ]) {
+      candidates.set(candidate.contact_id, candidate);
+    }
+    target.disambiguation = { candidates: Array.from(candidates.values()) };
+  }
+}
+
 function buildCreateContactPayload(
   participant: ProposeParticipant,
   relatedFacts: PerceptionFact[] | undefined,
@@ -811,7 +874,7 @@ function buildMeetingCard(
     time_iso: normalizedTimeIso ?? null,
     time_text: event.time_text.trim(),
     participants: event.participant_names.flatMap<CreateMeetingPayload['participants'][number]>((name) => {
-      const normalizedName = normalizeComparableText(name);
+      const normalizedName = normalizeNameKey(name);
 
       if (selfParticipantNames.has(normalizeSelfName(name))) {
         if (hasSelfParticipant) {
@@ -1025,7 +1088,7 @@ function normalizeOptionalText(value: string | null | undefined): string | undef
   return trimmed ? trimmed : undefined;
 }
 
-const absoluteMonthDayPattern = /(?:(\d{4}|[〇零一二三四五六七八九]{4})年)?(?:\d{1,2}|[〇零一二两三四五六七八九十]{1,3})月(?:\d{1,2}|[〇零一二两三四五六七八九十]{1,3})(?:日|号)/u;
+const absoluteMonthDayPattern = /(?:(\d{4}|[〇零一二三四五六七八九]{4}|\d{2}|今|明)年)?(?:\d{1,2}|[〇零一二两三四五六七八九十]{1,3})月(?:\d{1,2}|[〇零一二两三四五六七八九十]{1,3})(?:日|号)/u;
 const chineseYearDigitMap: Record<string, string> = {
   '〇': '0',
   '零': '0',
@@ -1148,16 +1211,43 @@ export function dedupeBatchOtherCards(
   return { cards: retainedCards, matches };
 }
 
-function buildAbsoluteDateAnchor(explicitYearToken: string | undefined, now: Date): Date {
-  const currentYear = Number(new Intl.DateTimeFormat('en', {
+function currentShanghaiYear(now: Date): number {
+  return Number(new Intl.DateTimeFormat('en', {
     timeZone: 'Asia/Shanghai',
     year: 'numeric',
   }).format(now));
-  const absoluteYear = explicitYearToken
-    ? Number(Array.from(explicitYearToken, (digit) => chineseYearDigitMap[digit] ?? digit).join(''))
-    : currentYear;
+}
 
-  return new Date(`${absoluteYear}-01-01T00:00:00+08:00`);
+// 年份写法：四位（阿拉伯/汉字）、两位（00–69 → 20xx，70–99 → 19xx）、今年、明年。
+function expandYearToken(token: string, now: Date): number {
+  if (token === '今') {
+    return currentShanghaiYear(now);
+  }
+
+  if (token === '明') {
+    return currentShanghaiYear(now) + 1;
+  }
+
+  const year = Number(Array.from(token, (digit) => chineseYearDigitMap[digit] ?? digit).join(''));
+
+  return token.length === 2 ? (year < 70 ? 2000 + year : 1900 + year) : year;
+}
+
+function buildAbsoluteDateAnchor(explicitYearToken: string | undefined, now: Date): Date {
+  const absoluteYear = explicitYearToken
+    ? expandYearToken(explicitYearToken, now)
+    : currentShanghaiYear(now);
+
+  return new Date(`${String(absoluteYear).padStart(4, '0')}-01-01T00:00:00+08:00`);
+}
+
+// 两位年份、今年/明年在交给 resolveChineseTime 前先改写成四位年份（它是相对锚点算的，不能二次换算）。
+function withFullYearPrefix(text: string, yearToken: string | undefined, now: Date): string {
+  if (!yearToken || /^(?:\d{4}|[〇零一二三四五六七八九]{4})$/u.test(yearToken)) {
+    return text;
+  }
+
+  return text.replace(`${yearToken}年`, `${expandYearToken(yearToken, now)}年`);
 }
 
 function meetingCalendarDay(
@@ -1176,7 +1266,7 @@ function meetingCalendarDay(
   }
 
   return calendarDay(resolveChineseTime(
-    absoluteDateMatch[0],
+    withFullYearPrefix(absoluteDateMatch[0], absoluteDateMatch[1], now),
     buildAbsoluteDateAnchor(absoluteDateMatch[1], now),
   ));
 }
@@ -1187,7 +1277,7 @@ function normalizeMeetingParticipantName(
 ): string {
   return selfParticipantNames.has(normalizeSelfName(name))
     ? selfParticipantName
-    : normalizeComparableText(name);
+    : normalizeNameKey(name);
 }
 
 function findMeetingNoticeCandidate<T>(
@@ -1951,12 +2041,16 @@ function proposeCardsInternal(
       return event;
     }
 
-    const absoluteTimeText = normalizedTimeText
-      .slice(absoluteDateMatch.index ?? 0)
-      .replace(
-        /\s*(?:\(\s*)?(?:周|星期)[一二三四五六日天末1-7](?:\s*\))?/gu,
-        '',
-      );
+    const absoluteTimeText = withFullYearPrefix(
+      normalizedTimeText
+        .slice(absoluteDateMatch.index ?? 0)
+        .replace(
+          /\s*(?:\(\s*)?(?:周|星期)[一二三四五六日天末1-7](?:\s*\))?/gu,
+          '',
+        ),
+      absoluteDateMatch[1],
+      now,
+    );
     const hasExplicitClockTime = /(?:\d{1,2}:\d{1,2}|[0-9〇零一二两三四五六七八九十]{1,4}(?:点|时)(?:半|[0-9〇零一二两三四五六七八九十]{1,4}分?)?)/u
       .test(absoluteTimeText);
 
@@ -1968,9 +2062,13 @@ function proposeCardsInternal(
     }
     const absoluteAnchor = buildAbsoluteDateAnchor(absoluteDateMatch[1], now);
 
+    // 月日本身不合法（9月31日这类不存在的日期）：不退回模型给的值，time_iso 置 null、保留 time_text。
+    // 日期合法只是钟点没解析出来：保留模型值。
+    const localTimeIso = resolveChineseTime(absoluteTimeText, absoluteAnchor);
+
     return {
       ...event,
-      time_iso: resolveChineseTime(absoluteTimeText, absoluteAnchor) ?? event.time_iso,
+      time_iso: localTimeIso ?? (hasImpossibleMonthDay(absoluteTimeText) ? null : event.time_iso),
     };
   });
   const selfParticipantNames = buildSelfParticipantNames(participants);
@@ -1995,7 +2093,7 @@ function proposeCardsInternal(
         continue;
       }
 
-      const relatedFacts = factsBySubject.get(normalizeComparableText(participant.name));
+      const relatedFacts = factsBySubject.get(normalizeNameKey(participant.name));
 
       if (shouldSkipMentionedContactCreation(participant, relatedFacts)) {
         continue;
@@ -2053,9 +2151,9 @@ function proposeCardsInternal(
     }
 
     const relatedFacts =
-      factsBySubject.get(normalizeComparableText(participant.name)) ?? [];
+      factsBySubject.get(normalizeNameKey(participant.name)) ?? [];
     const relatedQuotes =
-      quotesBySpeaker.get(normalizeComparableText(participant.name)) ?? [];
+      quotesBySpeaker.get(normalizeNameKey(participant.name)) ?? [];
     const draft = buildCreateContactPayload(participant, relatedFacts, libraryFieldValues);
     if (participant.role !== 'mentioned' && participant.speech_act !== 'respond') {
       const interactionKey =
@@ -2147,6 +2245,18 @@ function proposeCardsInternal(
       };
     }
 
+    // 同一张截图里同一个人写法不同（Tom Wang / tom wang）：按第一档归一化合并成一张建档卡。
+    const duplicateCard = cards.find(
+      (card): card is Extract<ActionCard, { type: 'create_contact' }> =>
+        card.type === 'create_contact' &&
+        normalizeNameKey(card.payload.name) === normalizeNameKey(createCard.payload.name),
+    );
+
+    if (duplicateCard) {
+      mergeCreateContactCards(duplicateCard, createCard);
+      continue;
+    }
+
     cards.push(createCard);
   }
 
@@ -2174,7 +2284,7 @@ function proposeCardsInternal(
         return false;
       }
 
-      return normalizeComparableText(card.payload.name) === normalizeComparableText(candidate.participantName);
+      return normalizeNameKey(card.payload.name) === normalizeNameKey(candidate.participantName);
     })) {
       continue;
     }

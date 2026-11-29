@@ -24,6 +24,7 @@ import {
   buildMeetingChanges,
   type ExistingMeeting,
 } from "./propose.ts";
+import { normalizeNameKey } from "../text/compare.ts";
 
 export const CONTACT_EDITABLE_FIELDS = [
   "company",
@@ -275,7 +276,12 @@ function parseAliasChange(value: string): string[] {
   return dedupeStrings(value.split(/[,\n，、]/u));
 }
 
+// 人名查找一律用第一档归一化（和 resolve/propose 一致）；字段值的比较另用 normalizeFieldValue。
 function normalizeLookupValue(value: string): string {
+  return normalizeNameKey(value);
+}
+
+function normalizeFieldValue(value: string): string {
   return value.trim().replace(/\s+/g, " ").toLowerCase();
 }
 
@@ -530,7 +536,7 @@ function buildObservationContext(
 
   for (const change of statusChanges) {
     if (change.newValue) {
-      skipStructuredFacts[change.field] = normalizeLookupValue(change.newValue);
+      skipStructuredFacts[change.field] = normalizeFieldValue(change.newValue);
     }
   }
 
@@ -692,7 +698,7 @@ function insertDerivedObservations(args: {
 
     const context = args.contexts.find((item) => item.contactId === contactId);
 
-    if (field && context?.skipStructuredFacts[field] === normalizeLookupValue(normalizedContent.replace(/^.+?: /u, ""))) {
+    if (field && context?.skipStructuredFacts[field] === normalizeFieldValue(normalizedContent.replace(/^.+?: /u, ""))) {
       return;
     }
 

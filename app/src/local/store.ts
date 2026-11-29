@@ -14,6 +14,7 @@ import type {
   InsightGenerationRecord,
 } from "../../../shared/core/agent/insight.ts";
 import { initializeMailuoSchema } from "../../../shared/core/migrations.ts";
+import { normalizeNameKey } from "../../../shared/core/text/compare.ts";
 import {
   isMeetingKind,
   type ActionCard,
@@ -112,7 +113,7 @@ function parseJsonArray<T>(value: string): T[] {
 }
 
 function normalizeLookupValue(value: string): string {
-  return value.trim().replace(/\s+/gu, " ").toLowerCase();
+  return normalizeNameKey(value);
 }
 
 function assertSafeInteger(value: number, fieldName: string): number {

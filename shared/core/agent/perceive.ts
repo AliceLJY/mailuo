@@ -35,7 +35,8 @@ export function isSelfName(value: string, selfNames: readonly string[] = []): bo
 }
 
 const PerceptionParticipantObjectSchema = z.object({
-  name: z.string().min(1),
+  // 不用 .trim()：保留模型给的原始写法；全空白的名字由 refine 拒绝（整体解析前已先过滤掉）。
+  name: z.string().min(1).refine((value) => value.trim().length > 0),
   is_self: z.boolean(),
   role: z.enum(['speaker', 'mentioned']).optional(),
   speech_act: z.enum(['initiate', 'respond']).optional(),
@@ -93,11 +94,56 @@ export const PerceptionQuoteSchema = z.object({
   source_quote: z.string().min(1),
 }).strict();
 
+// 名字全是空白的参与者没有意义：丢掉它，而不是让整次识别因 name 校验失败。
+function dropBlankNamedParticipants(value: unknown): unknown {
+  if (!Array.isArray(value)) {
+    return value;
+  }
+
+  return value.filter(
+    (participant) =>
+      !(isRecord(participant) && typeof participant.name === 'string' && participant.name.trim() === ''),
+  );
+}
+
+function isBlankString(value: unknown): boolean {
+  return typeof value === 'string' && value.trim() === '';
+}
+
+function dropBlankEventParticipantNames(value: unknown): unknown {
+  if (!Array.isArray(value)) {
+    return value;
+  }
+
+  return value.map((event) =>
+    isRecord(event) && Array.isArray(event.participant_names)
+      ? { ...event, participant_names: event.participant_names.filter((name) => !isBlankString(name)) }
+      : event,
+  );
+}
+
+function dropBlankSubjectFacts(value: unknown): unknown {
+  return Array.isArray(value)
+    ? value.filter((fact) => !(isRecord(fact) && isBlankString(fact.subject_name)))
+    : value;
+}
+
+function blankSpeakerToNull(value: unknown): unknown {
+  return Array.isArray(value)
+    ? value.map((quote) =>
+        isRecord(quote) && isBlankString(quote.speaker_name) ? { ...quote, speaker_name: null } : quote,
+      )
+    : value;
+}
+
 export const PerceptionResultSchema = z.object({
-  participants: z.array(PerceptionParticipantSchema).default([]),
-  events: z.array(PerceptionEventSchema).default([]),
-  facts: z.array(PerceptionFactSchema).default([]),
-  quotes: z.array(PerceptionQuoteSchema).default([]),
+  participants: z.preprocess(
+    dropBlankNamedParticipants,
+    z.array(PerceptionParticipantSchema).default([]),
+  ),
+  events: z.preprocess(dropBlankEventParticipantNames, z.array(PerceptionEventSchema).default([])),
+  facts: z.preprocess(dropBlankSubjectFacts, z.array(PerceptionFactSchema).default([])),
+  quotes: z.preprocess(blankSpeakerToNull, z.array(PerceptionQuoteSchema).default([])),
 }).strict();
 
 export type PerceptionResult = z.infer<typeof PerceptionResultSchema>;

@@ -1,3 +1,4 @@
+import { normalizeNameKey } from "../../../shared/core/text/compare.ts";
 import type { PerceptionResult } from "../../../shared/core/agent/perceive.ts";
 import {
   dedupeBatchOtherCards,
@@ -136,7 +137,7 @@ export class LocalBatchContactMappingError extends Error {
 }
 
 function normalizeComparableText(value: string): string {
-  return value.trim().toLocaleLowerCase();
+  return normalizeNameKey(value);
 }
 
 function dedupeStrings(values: Array<string | null | undefined>): string[] {
