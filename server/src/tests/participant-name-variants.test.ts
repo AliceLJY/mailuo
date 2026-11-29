@@ -308,3 +308,12 @@ test('全空白的事件参与者名、事实主语、引语发言人在解析�
   assert.deepEqual(result.facts.map((fact) => fact.subject_name), ['张三']);
   assert.equal(result.quotes[0]?.speaker_name, null);
 });
+
+test('合并卡显示名：纯汉字名用去掉中间空白的写法', async () => {
+  const extraction = extractionOf(participant('王 小明', { company: '甲公司' }), participant('王小明'));
+  const resolutions = await resolveParticipants({ extraction, contacts: [] });
+  const cards = proposeCards(extraction, resolutions, [], NOW);
+  const creates = cards.flatMap((card) => card.type === 'create_contact' ? [card] : []);
+  assert.equal(creates.length, 1);
+  assert.equal(creates[0]?.payload.name, '王小明');
+});

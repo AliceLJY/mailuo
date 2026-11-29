@@ -122,8 +122,48 @@ test('日期后带「晚/早/约/周X/PM」前缀：日期保留，钟点正确'
 
 test('区间只取起点；一刻/三刻；相邻两个钟点取第一个', () => {
   assert.equal(resolveChineseTime('9月9日至10日晚上7点', NOW), '2026-09-09T19:00:00+08:00');
-  assert.equal(resolveChineseTime('下午3点到9月10日上午10点', NOW), '2026-08-27T15:00:00+08:00');
+  // 终点带完整月日：保持原来取终点日期的行为（钟点按最近的「下午」取 15:00）。
+  assert.equal(resolveChineseTime('下午3点到9月10日上午10点', NOW), '2026-09-10T15:00:00+08:00');
   assert.equal(resolveChineseTime('9月9日下午三点一刻', NOW), '2026-09-09T15:15:00+08:00');
   assert.equal(resolveChineseTime('9月9日下午三点三刻', NOW), '2026-09-09T15:45:00+08:00');
   assert.equal(resolveChineseTime('9点 10点', NOW), '2026-08-28T09:00:00+08:00');
+});
+
+test('单字「早」「晚」不是时段词：整段里出现它们不能覆盖真正的时段（回归）', () => {
+  const clockOf = (text: string) => resolveChineseTime(text, NOW)?.slice(11, 16);
+  const cases: Array<[string, string]> = [
+    ['9月9日下午3点，早点到', '15:00'],
+    ['下午3点（早餐会）', '15:00'],
+    ['下午3点 不早于2点到', '15:00'],
+    ['下午3点 提早10分钟', '15:00'],
+    ['下午2点 最早', '14:00'],
+    ['下午三点 早', '15:00'],
+    ['中午12点（早点出发）', '12:00'],
+    ['晚上7点 早到有座', '19:00'],
+    ['15:00 早点到', '15:00'],
+    ['8点 晚到的请联系我', '08:00'],
+    ['10点 晚饭后散', '10:00'],
+    ['9月9日 早8点', '08:00'],
+    ['9月9日晚7点', '19:00'],
+  ];
+  for (const [text, expected] of cases) {
+    assert.equal(clockOf(text), expected, text);
+  }
+});
+
+test('区间：终点带完整月日时保持原行为（取终点那一天）；只有不带月的「X日」才借钟点', () => {
+  assert.equal(meetingTimeIso('9月9日到9月10日下午3点'), '2026-09-10T15:00:00+08:00');
+  assert.equal(meetingTimeIso('十月一日到十月七日上午十点'), '2026-10-07T10:00:00+08:00');
+  assert.equal(meetingTimeIso('2026年9月9日到2026年9月10日下午3点'), '2026-09-10T15:00:00+08:00');
+  assert.equal(meetingTimeIso('9月9日至10日晚上7点'), '2026-09-09T19:00:00+08:00');
+});
+
+test('两位年份、今年/明年走真实 proposeCards 路径', () => {
+  assert.equal(meetingTimeIso('明年3月1日下午3点'), '2027-03-01T15:00:00+08:00');
+  assert.equal(meetingTimeIso('今年12月1日下午3点'), '2026-12-01T15:00:00+08:00');
+  assert.equal(meetingTimeIso('26年3月1日下午3点'), '2026-03-01T15:00:00+08:00');
+  assert.equal(meetingTimeIso('99年3月1日下午3点'), '1999-03-01T15:00:00+08:00');
+  assert.equal(meetingTimeIso('26年2月29日下午3点'), null);
+  assert.equal(meetingTimeIso('明年2月29日下午3点'), null);
+  assert.equal(meetingTimeIso('28年2月29日下午3点'), '2028-02-29T15:00:00+08:00');
 });

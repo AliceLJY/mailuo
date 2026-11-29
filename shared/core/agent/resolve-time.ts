@@ -70,7 +70,8 @@ const timeContinuationPattern =
   /^(?:凌晨|早上|早晨|清晨|上午|中午|下午|晚上|今晚|明晚|傍晚|晚间|夜里|[0-9〇零一二两三四五六七八九十]{1,4}(?::\d{1,2})?|[0-9〇零一二两三四五六七八九十]{1,4}(?:点|时))/u;
 const dateTailBoundaryPattern = /^[,，.。!！?？:：;；、)）\]】}"”'’]/u;
 // 日期后紧跟的时段词、「约」、星期、AM/PM、区间连接词也算日期的合法收尾（9月9日晚7点、9月9号周三、9月9日PM3:00、9月9日至10日）。
-const dateTailWordPattern = /^(?:早|晚|约|大约|周|星期|至|到|pm|am|p\.m\.|a\.m\.)/iu;
+const dateTailWordPattern =
+  /^(?:早|晚|约|大约|周|星期|(?:至|到)[0-9〇零一二两三四五六七八九十]{1,4}(?:日|号)|pm|am|p\.m\.|a\.m\.)/iu;
 
 function normalizeTimeText(value: string): string {
   return value
@@ -185,6 +186,23 @@ function getWeekdayDelta(
   return target - current + weekOffset * 7;
 }
 
+const periodWords: Array<[string, Period]> = [
+  ['凌晨', 'dawn'],
+  ['早上', 'morning'],
+  ['早晨', 'morning'],
+  ['清晨', 'morning'],
+  ['上午', 'morning'],
+  ['中午', 'noon'],
+  ['下午', 'afternoon'],
+  ['晚上', 'evening'],
+  ['今晚', 'evening'],
+  ['明晚', 'evening'],
+  ['傍晚', 'evening'],
+  ['晚间', 'evening'],
+  ['夜里', 'evening'],
+];
+const periodPriority: Period[] = ['dawn', 'morning', 'noon', 'afternoon', 'evening'];
+
 function detectPeriod(text: string): Period | null {
   if (/(?:pm|p\.m\.)(?=\d)|\d(?:pm|p\.m\.)/iu.test(text)) {
     return 'afternoon';
@@ -194,35 +212,36 @@ function detectPeriod(text: string): Period | null {
     return 'morning';
   }
 
-  if (text.includes('凌晨')) {
-    return 'dawn';
+  const found: Array<{ index: number; period: Period }> = [];
+
+  for (const [word, period] of periodWords) {
+    for (let index = text.indexOf(word); index >= 0; index = text.indexOf(word, index + 1)) {
+      found.push({ index, period });
+    }
   }
 
-  if (text.includes('早上') || text.includes('早晨') || text.includes('清晨') || text.includes('上午') || text.includes('早')) {
-    return 'morning';
+  // 单字「早」「晚」只在后面紧跟钟点数字时才算时段（早8点、晚7点）；
+  // 「早点到」「晚饭」「提早」「最早」「不早于」都不算。
+  const digits = '0-9〇零一二两三四五六七八九十';
+  for (const match of text.matchAll(new RegExp(`(?<![提最不])(早|晚)(?=[${digits}])`, 'gu'))) {
+    found.push({ index: match.index ?? 0, period: match[1] === '早' ? 'morning' : 'evening' });
   }
 
-  if (text.includes('中午')) {
-    return 'noon';
+  if (found.length === 0) {
+    return null;
   }
 
-  if (text.includes('下午')) {
-    return 'afternoon';
+  // 取离第一个钟点最近的、写在钟点前面的时段词；钟点前面没有时，退回按旧优先级取全文里的。
+  const clockIndex = text.search(
+    /\d{1,2}:\d{1,2}|[0-9〇零一二两三四五六七八九十]{1,4}(?:点|时)/u,
+  );
+  const before = found.filter((item) => clockIndex < 0 || item.index < clockIndex);
+
+  if (before.length > 0) {
+    return before.reduce((best, item) => (item.index > best.index ? item : best)).period;
   }
 
-  if (
-    text.includes('晚上') ||
-    text.includes('今晚') ||
-    text.includes('明晚') ||
-    text.includes('傍晚') ||
-    text.includes('晚间') ||
-    text.includes('夜里') ||
-    text.includes('晚')
-  ) {
-    return 'evening';
-  }
-
-  return null;
+  return periodPriority.find((period) => found.some((item) => item.period === period)) ?? null;
 }
 
 function applyPeriod(hour: number, period: Period): ParsedTime | null {
@@ -385,7 +404,7 @@ function findExplicitYearBefore(prefix: string, currentYear: number): number | n
 
   const year = Number(Array.from(match[1], (digit) => explicitYearDigits[digit] ?? digit).join(''));
 
-  return match[1].length === 2 ? 2000 + year : year;
+  return match[1].length === 2 ? (year < 70 ? 2000 + year : 1900 + year) : year;
 }
 
 // 文字里写明的月日本身不合法（9月31日、2月30日、13月、0日、32日；写明年份时按该年算闰年）。
@@ -666,12 +685,18 @@ function pickRangeStart(normalized: string): string {
 
   const [head, tail] = parts;
   const hasClock = (value: string) => /\d{1,2}:\d{1,2}|[0-9〇零一二两三四五六七八九十]{1,4}(?:点|时)/u.test(value);
+  const dayOnly = /^[0-9〇零一二两三四五六七八九十]{1,4}(?:日|号)/u;
+
+  // 终点带完整月日（9月9日到9月10日下午3点）：保持原来的行为，不改写。
+  if (/^(?:[0-9〇零一二两三四五六七八九十]{4}年|\d{2}年|今年|明年)?[0-9〇零一二两三四五六七八九十]{1,4}月/u.test(tail)) {
+    return normalized;
+  }
 
   if (hasClock(head)) {
     return head;
   }
 
-  return head + tail.replace(/^(?:[0-9〇零一二两三四五六七八九十]{1,4}月)?[0-9〇零一二两三四五六七八九十]{1,4}(?:日|号)/u, '');
+  return dayOnly.test(tail) ? head + tail.replace(dayOnly, '') : normalized;
 }
 
 export function resolveChineseTime(timeText: string, now: Date): string | null {

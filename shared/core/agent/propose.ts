@@ -712,6 +712,12 @@ function mergeCreateContactCards(
   // 显示名优先用 NFKC 后的写法（全角英文转半角）。
   const nfkcNames = [payload.name, extra.payload.name].filter((name) => name === name.normalize('NFKC'));
   payload.name = nfkcNames[0] ?? payload.name.normalize('NFKC');
+  // 纯汉字名优先用去掉中间空白的写法（王小明而不是王 小明）。
+  const compactName = payload.name.replace(/\s+/gu, '');
+  const compactCandidates = [payload.name, extra.payload.name].map((name) => name.normalize('NFKC').replace(/\s+/gu, ''));
+  if (/^\p{Script=Han}+$/u.test(compactName) && compactCandidates.includes(compactName)) {
+    payload.name = compactName;
+  }
 
   for (const field of ['company', 'title', 'phone', 'wechat_id'] as const) {
     const incoming = extra.payload[field];
@@ -1082,7 +1088,7 @@ function normalizeOptionalText(value: string | null | undefined): string | undef
   return trimmed ? trimmed : undefined;
 }
 
-const absoluteMonthDayPattern = /(?:(\d{4}|[〇零一二三四五六七八九]{4})年)?(?:\d{1,2}|[〇零一二两三四五六七八九十]{1,3})月(?:\d{1,2}|[〇零一二两三四五六七八九十]{1,3})(?:日|号)/u;
+const absoluteMonthDayPattern = /(?:(\d{4}|[〇零一二三四五六七八九]{4}|\d{2}|今|明)年)?(?:\d{1,2}|[〇零一二两三四五六七八九十]{1,3})月(?:\d{1,2}|[〇零一二两三四五六七八九十]{1,3})(?:日|号)/u;
 const chineseYearDigitMap: Record<string, string> = {
   '〇': '0',
   '零': '0',
@@ -1205,16 +1211,43 @@ export function dedupeBatchOtherCards(
   return { cards: retainedCards, matches };
 }
 
-function buildAbsoluteDateAnchor(explicitYearToken: string | undefined, now: Date): Date {
-  const currentYear = Number(new Intl.DateTimeFormat('en', {
+function currentShanghaiYear(now: Date): number {
+  return Number(new Intl.DateTimeFormat('en', {
     timeZone: 'Asia/Shanghai',
     year: 'numeric',
   }).format(now));
-  const absoluteYear = explicitYearToken
-    ? Number(Array.from(explicitYearToken, (digit) => chineseYearDigitMap[digit] ?? digit).join(''))
-    : currentYear;
+}
 
-  return new Date(`${absoluteYear}-01-01T00:00:00+08:00`);
+// 年份写法：四位（阿拉伯/汉字）、两位（00–69 → 20xx，70–99 → 19xx）、今年、明年。
+function expandYearToken(token: string, now: Date): number {
+  if (token === '今') {
+    return currentShanghaiYear(now);
+  }
+
+  if (token === '明') {
+    return currentShanghaiYear(now) + 1;
+  }
+
+  const year = Number(Array.from(token, (digit) => chineseYearDigitMap[digit] ?? digit).join(''));
+
+  return token.length === 2 ? (year < 70 ? 2000 + year : 1900 + year) : year;
+}
+
+function buildAbsoluteDateAnchor(explicitYearToken: string | undefined, now: Date): Date {
+  const absoluteYear = explicitYearToken
+    ? expandYearToken(explicitYearToken, now)
+    : currentShanghaiYear(now);
+
+  return new Date(`${String(absoluteYear).padStart(4, '0')}-01-01T00:00:00+08:00`);
+}
+
+// 两位年份、今年/明年在交给 resolveChineseTime 前先改写成四位年份（它是相对锚点算的，不能二次换算）。
+function withFullYearPrefix(text: string, yearToken: string | undefined, now: Date): string {
+  if (!yearToken || /^(?:\d{4}|[〇零一二三四五六七八九]{4})$/u.test(yearToken)) {
+    return text;
+  }
+
+  return text.replace(`${yearToken}年`, `${expandYearToken(yearToken, now)}年`);
 }
 
 function meetingCalendarDay(
@@ -1233,7 +1266,7 @@ function meetingCalendarDay(
   }
 
   return calendarDay(resolveChineseTime(
-    absoluteDateMatch[0],
+    withFullYearPrefix(absoluteDateMatch[0], absoluteDateMatch[1], now),
     buildAbsoluteDateAnchor(absoluteDateMatch[1], now),
   ));
 }
@@ -2008,12 +2041,16 @@ function proposeCardsInternal(
       return event;
     }
 
-    const absoluteTimeText = normalizedTimeText
-      .slice(absoluteDateMatch.index ?? 0)
-      .replace(
-        /\s*(?:\(\s*)?(?:周|星期)[一二三四五六日天末1-7](?:\s*\))?/gu,
-        '',
-      );
+    const absoluteTimeText = withFullYearPrefix(
+      normalizedTimeText
+        .slice(absoluteDateMatch.index ?? 0)
+        .replace(
+          /\s*(?:\(\s*)?(?:周|星期)[一二三四五六日天末1-7](?:\s*\))?/gu,
+          '',
+        ),
+      absoluteDateMatch[1],
+      now,
+    );
     const hasExplicitClockTime = /(?:\d{1,2}:\d{1,2}|[0-9〇零一二两三四五六七八九十]{1,4}(?:点|时)(?:半|[0-9〇零一二两三四五六七八九十]{1,4}分?)?)/u
       .test(absoluteTimeText);
 
