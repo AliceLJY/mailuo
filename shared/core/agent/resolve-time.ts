@@ -355,6 +355,50 @@ function parseTime(text: string): ParsedTime | null {
   return null;
 }
 
+function findExplicitYearBefore(prefix: string, currentYear: number): number | null {
+  const match = /(\d{4}|[〇零一二三四五六七八九]{4}|\d{2}|今|明)年\s*$/u.exec(prefix);
+
+  if (!match) {
+    return null;
+  }
+
+  if (match[1] === '今') {
+    return currentYear;
+  }
+
+  if (match[1] === '明') {
+    return currentYear + 1;
+  }
+
+  const year = Number(Array.from(match[1], (digit) => explicitYearDigits[digit] ?? digit).join(''));
+
+  return match[1].length === 2 ? 2000 + year : year;
+}
+
+// 文字里写明的月日本身不合法（9月31日、2月30日、13月、0日、32日；写明年份时按该年算闰年）。
+export function hasImpossibleMonthDay(text: string): boolean {
+  const match = /(?:(\d{4}|[〇零一二三四五六七八九]{4})年)?(\d+|[〇零一二两三四五六七八九十]{1,4})月(\d+|[〇零一二两三四五六七八九十]{1,4})(?:日|号)/u.exec(
+    text.normalize('NFKC'),
+  );
+
+  if (!match) {
+    return false;
+  }
+
+  const month = parseChineseNumber(match[2]);
+  const day = parseChineseNumber(match[3]);
+
+  if (month == null || day == null) {
+    return false;
+  }
+
+  const year = match[1]
+    ? Number(Array.from(match[1], (digit) => explicitYearDigits[digit] ?? digit).join(''))
+    : 2000; // 无年份：2月29日可能存在于某个闰年，按闰年判
+
+  return !isValidDate(year, month, day);
+}
+
 const explicitYearDigits: Record<string, string> = {
   〇: '0', 零: '0', 一: '1', 二: '2', 三: '3', 四: '4', 五: '5', 六: '6', 七: '7', 八: '8', 九: '9',
 };
@@ -517,13 +561,11 @@ function parseCalendarDate(
         return null;
       }
 
-      // 文本写明了年份：那天不存在就是不存在，不往后找别的年份；只有不带年份的月日才往后找。
-      const explicitYearMatch = /(\d{4}|[〇零一二三四五六七八九]{4})年\s*$/u.exec(text.slice(0, matchIndex));
+      // 文本写明了年份（四位、两位、今年/明年）：那天不存在就是不存在，不往后找别的年份；
+      // 只有不带年份的月日才往后找。
+      const explicitYear = findExplicitYearBefore(text.slice(0, matchIndex), current.year);
 
-      if (explicitYearMatch) {
-        const explicitYear = Number(
-          Array.from(explicitYearMatch[1], (digit) => explicitYearDigits[digit] ?? digit).join(''),
-        );
+      if (explicitYear != null) {
         return isValidDate(explicitYear, month, day) ? { year: explicitYear, month, day } : null;
       }
 

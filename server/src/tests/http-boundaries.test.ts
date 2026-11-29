@@ -465,3 +465,20 @@ test('确认时用户改过的 payload 不合 schema：422，卡片仍是 pendin
     await harness.close();
   }
 });
+
+test('POST /api/notes 的 JSON 体超限：回 413「请求内容太大」，不说成图片太大', async () => {
+  const harness = createHarness();
+  try {
+    const response = await harness.app.inject({
+      method: 'POST',
+      url: '/api/notes',
+      headers: { 'content-type': 'application/json' },
+      payload: JSON.stringify({ text: 'x'.repeat(2 * 1024 * 1024) }),
+    });
+    assert.equal(response.statusCode, 413, response.body);
+    assert.equal(response.json().error.message, '请求内容太大');
+    assertNoInternalLeak(response.body);
+  } finally {
+    await harness.close();
+  }
+});

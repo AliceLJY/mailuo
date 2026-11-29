@@ -181,8 +181,14 @@ function buildFastifyClientHttpError(error: Error): HttpError | null {
     return null;
   }
 
-  if (code === "FST_REQ_FILE_TOO_LARGE" || statusCode === 413) {
-    return new HttpError(413, "图片太大，请压缩后重试", "PAYLOAD_TOO_LARGE");
+  if (statusCode === 413) {
+    const isUploadLimit =
+      code === "FST_REQ_FILE_TOO_LARGE" || code === "FST_FILES_LIMIT" || code === "FST_PARTS_LIMIT";
+    return new HttpError(
+      413,
+      isUploadLimit ? "图片太大，请压缩后重试" : "请求内容太大",
+      "PAYLOAD_TOO_LARGE",
+    );
   }
   if (statusCode === 406 || statusCode === 415) {
     return new HttpError(statusCode, "请求的内容格式不受支持", "UNSUPPORTED_MEDIA_TYPE");

@@ -106,14 +106,44 @@ function dropBlankNamedParticipants(value: unknown): unknown {
   );
 }
 
+function isBlankString(value: unknown): boolean {
+  return typeof value === 'string' && value.trim() === '';
+}
+
+function dropBlankEventParticipantNames(value: unknown): unknown {
+  if (!Array.isArray(value)) {
+    return value;
+  }
+
+  return value.map((event) =>
+    isRecord(event) && Array.isArray(event.participant_names)
+      ? { ...event, participant_names: event.participant_names.filter((name) => !isBlankString(name)) }
+      : event,
+  );
+}
+
+function dropBlankSubjectFacts(value: unknown): unknown {
+  return Array.isArray(value)
+    ? value.filter((fact) => !(isRecord(fact) && isBlankString(fact.subject_name)))
+    : value;
+}
+
+function blankSpeakerToNull(value: unknown): unknown {
+  return Array.isArray(value)
+    ? value.map((quote) =>
+        isRecord(quote) && isBlankString(quote.speaker_name) ? { ...quote, speaker_name: null } : quote,
+      )
+    : value;
+}
+
 export const PerceptionResultSchema = z.object({
   participants: z.preprocess(
     dropBlankNamedParticipants,
     z.array(PerceptionParticipantSchema).default([]),
   ),
-  events: z.array(PerceptionEventSchema).default([]),
-  facts: z.array(PerceptionFactSchema).default([]),
-  quotes: z.array(PerceptionQuoteSchema).default([]),
+  events: z.preprocess(dropBlankEventParticipantNames, z.array(PerceptionEventSchema).default([])),
+  facts: z.preprocess(dropBlankSubjectFacts, z.array(PerceptionFactSchema).default([])),
+  quotes: z.preprocess(blankSpeakerToNull, z.array(PerceptionQuoteSchema).default([])),
 }).strict();
 
 export type PerceptionResult = z.infer<typeof PerceptionResultSchema>;

@@ -26,7 +26,7 @@ import type {
   ParticipantResolution,
   ResolvableContact,
 } from './resolve.ts';
-import { resolveChineseTime } from './resolve-time.ts';
+import { hasImpossibleMonthDay, resolveChineseTime } from './resolve-time.ts';
 
 export type CardConfidence = 'high' | 'medium' | 'low';
 
@@ -320,13 +320,13 @@ function mergeMeetingParticipants(
   const merged = existing.map((participant) => ({ ...participant }));
 
   for (const participant of proposed) {
-    const normalizedName = normalizeComparableText(participant.name);
+    const normalizedName = normalizeNameKey(participant.name);
     const existingIndex = merged.findIndex((candidate) => {
       if (participant.contact_id != null && candidate.contact_id != null) {
         return candidate.contact_id === participant.contact_id;
       }
 
-      return normalizeComparableText(candidate.name) === normalizedName;
+      return normalizeNameKey(candidate.name) === normalizedName;
     });
 
     if (existingIndex === -1) {
@@ -468,9 +468,9 @@ function indexFactsBySubject(facts: PerceptionResult['facts']): Map<string, Perc
   const indexed = new Map<string, PerceptionFact[]>();
 
   for (const fact of facts) {
-    const list = indexed.get(normalizeComparableText(fact.subject_name)) ?? [];
+    const list = indexed.get(normalizeNameKey(fact.subject_name)) ?? [];
     list.push(fact);
-    indexed.set(normalizeComparableText(fact.subject_name), list);
+    indexed.set(normalizeNameKey(fact.subject_name), list);
   }
 
   return indexed;
@@ -484,9 +484,9 @@ function indexQuotesBySpeaker(quotes: PerceptionResult['quotes']): Map<string, P
       continue;
     }
 
-    const list = indexed.get(normalizeComparableText(quote.speaker_name)) ?? [];
+    const list = indexed.get(normalizeNameKey(quote.speaker_name)) ?? [];
     list.push(quote);
-    indexed.set(normalizeComparableText(quote.speaker_name), list);
+    indexed.set(normalizeNameKey(quote.speaker_name), list);
   }
 
   return indexed;
@@ -700,20 +700,59 @@ function collectFreeformNotes(
   return { values, sourceQuotes };
 }
 
-function mergeCreateContactPayload(target: CreateContactPayload, extra: CreateContactPayload): void {
+const contactFieldLabels = { company: '公司', title: '职务', phone: '电话', wechat_id: '微信号' } as const;
+
+function mergeCreateContactCards(
+  target: Extract<ActionCard, { type: 'create_contact' }>,
+  extra: Extract<ActionCard, { type: 'create_contact' }>,
+): void {
+  const payload = target.payload;
+  const conflicts: string[] = [];
+
+  // 显示名优先用 NFKC 后的写法（全角英文转半角）。
+  const nfkcNames = [payload.name, extra.payload.name].filter((name) => name === name.normalize('NFKC'));
+  payload.name = nfkcNames[0] ?? payload.name.normalize('NFKC');
+
   for (const field of ['company', 'title', 'phone', 'wechat_id'] as const) {
-    if (!target[field] && extra[field]) {
-      target[field] = extra[field];
+    const incoming = extra.payload[field];
+
+    if (!incoming) {
+      continue;
+    }
+
+    if (!payload[field]) {
+      payload[field] = incoming;
+    } else if (normalizeComparableText(payload[field]!) !== normalizeComparableText(incoming)) {
+      conflicts.push(`另一处写法给出的${contactFieldLabels[field]}：${incoming}`);
     }
   }
 
-  if (extra.notes && !(target.notes ?? '').includes(extra.notes)) {
-    target.notes = target.notes ? `${target.notes}；${extra.notes}` : extra.notes;
+  const noteParts = [payload.notes, extra.payload.notes, ...conflicts].filter(
+    (part): part is string => Boolean(part),
+  );
+  const notes = dedupeStrings(noteParts).join('；');
+  if (notes) {
+    payload.notes = notes;
   }
 
-  const aliases = dedupeStrings([...(target.aliases ?? []), ...(extra.aliases ?? [])]);
+  const aliases = dedupeStrings([...(payload.aliases ?? []), ...(extra.payload.aliases ?? [])]);
   if (aliases.length > 0) {
-    target.aliases = aliases;
+    payload.aliases = aliases;
+  }
+
+  target.confidence = mergeConfidence([target.confidence, extra.confidence]);
+  target.source_quote = joinSourceQuotes([target.source_quote, extra.source_quote]);
+
+  // 任一边是 unsure 则整体 unsure，候选取并集。
+  if (target.disambiguation || extra.disambiguation) {
+    const candidates = new Map<number, ContactCandidate>();
+    for (const candidate of [
+      ...(target.disambiguation?.candidates ?? []),
+      ...(extra.disambiguation?.candidates ?? []),
+    ]) {
+      candidates.set(candidate.contact_id, candidate);
+    }
+    target.disambiguation = { candidates: Array.from(candidates.values()) };
   }
 }
 
@@ -829,7 +868,7 @@ function buildMeetingCard(
     time_iso: normalizedTimeIso ?? null,
     time_text: event.time_text.trim(),
     participants: event.participant_names.flatMap<CreateMeetingPayload['participants'][number]>((name) => {
-      const normalizedName = normalizeComparableText(name);
+      const normalizedName = normalizeNameKey(name);
 
       if (selfParticipantNames.has(normalizeSelfName(name))) {
         if (hasSelfParticipant) {
@@ -1205,7 +1244,7 @@ function normalizeMeetingParticipantName(
 ): string {
   return selfParticipantNames.has(normalizeSelfName(name))
     ? selfParticipantName
-    : normalizeComparableText(name);
+    : normalizeNameKey(name);
 }
 
 function findMeetingNoticeCandidate<T>(
@@ -1986,10 +2025,13 @@ function proposeCardsInternal(
     }
     const absoluteAnchor = buildAbsoluteDateAnchor(absoluteDateMatch[1], now);
 
-    // 文字里写明了月和日而本地解析失败（9月31日这类不存在的日期）：不退回模型给的值，time_iso 置 null、保留 time_text。
+    // 月日本身不合法（9月31日这类不存在的日期）：不退回模型给的值，time_iso 置 null、保留 time_text。
+    // 日期合法只是钟点没解析出来：保留模型值。
+    const localTimeIso = resolveChineseTime(absoluteTimeText, absoluteAnchor);
+
     return {
       ...event,
-      time_iso: resolveChineseTime(absoluteTimeText, absoluteAnchor) ?? null,
+      time_iso: localTimeIso ?? (hasImpossibleMonthDay(absoluteTimeText) ? null : event.time_iso),
     };
   });
   const selfParticipantNames = buildSelfParticipantNames(participants);
@@ -2014,7 +2056,7 @@ function proposeCardsInternal(
         continue;
       }
 
-      const relatedFacts = factsBySubject.get(normalizeComparableText(participant.name));
+      const relatedFacts = factsBySubject.get(normalizeNameKey(participant.name));
 
       if (shouldSkipMentionedContactCreation(participant, relatedFacts)) {
         continue;
@@ -2072,9 +2114,9 @@ function proposeCardsInternal(
     }
 
     const relatedFacts =
-      factsBySubject.get(normalizeComparableText(participant.name)) ?? [];
+      factsBySubject.get(normalizeNameKey(participant.name)) ?? [];
     const relatedQuotes =
-      quotesBySpeaker.get(normalizeComparableText(participant.name)) ?? [];
+      quotesBySpeaker.get(normalizeNameKey(participant.name)) ?? [];
     const draft = buildCreateContactPayload(participant, relatedFacts, libraryFieldValues);
     if (participant.role !== 'mentioned' && participant.speech_act !== 'respond') {
       const interactionKey =
@@ -2174,7 +2216,7 @@ function proposeCardsInternal(
     );
 
     if (duplicateCard) {
-      mergeCreateContactPayload(duplicateCard.payload, createCard.payload);
+      mergeCreateContactCards(duplicateCard, createCard);
       continue;
     }
 

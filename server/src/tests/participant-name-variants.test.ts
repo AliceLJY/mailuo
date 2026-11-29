@@ -219,3 +219,92 @@ test('拉丁名去空格后相同只进 unsure，绝不直接 same_as：「Lin A
   });
   assert.equal(cjk?.status, 'same_as', JSON.stringify(cjk));
 });
+
+test('模型直接答 same_as 时，只有去空格标点才相同的拉丁名也降为 unsure；认别名不受影响', async () => {
+  const contacts: ResolvableContact[] = [
+    { id: 21, canonical_name: 'Li Na', aliases: [], company: null },
+    { id: 7, canonical_name: 'Tom Wang', aliases: ['王总'], company: null },
+  ];
+  const sameAsProvider = (id: number) => ({
+    generateStructuredOutput: async () => ({ decision: 'same_as', contact_id: id }),
+  }) as never;
+
+  for (const name of ['Lin A', 'LiNa', 'Li-Na', 'Li·Na']) {
+    const [resolution] = await resolveParticipants({
+      extraction: extractionOf(participant(name)),
+      contacts,
+      provider: sameAsProvider(21),
+    });
+    assert.equal(resolution?.status, 'unsure', `${name}: ${JSON.stringify(resolution)}`);
+    assert.deepEqual(resolution?.status === 'unsure' ? resolution.candidate_ids : [], [21]);
+  }
+
+  const [alias] = await resolveParticipants({
+    extraction: extractionOf(participant('小王同学')),
+    contacts,
+    provider: sameAsProvider(7),
+  });
+  assert.equal(alias?.status, 'same_as');
+});
+
+test('第一档：间隔号两边的空白也去掉（维吾尔族名「阿卜杜 · 热合曼」）算精确命中', async () => {
+  const [resolution] = await resolveParticipants({
+    extraction: extractionOf(participant('阿卜杜 · 热合曼')),
+    contacts: [{ id: 31, canonical_name: '阿卜杜·热合曼', aliases: [], company: null }],
+    provider: new AlwaysNewProvider(),
+  });
+  assert.equal(resolution?.status, 'same_as', JSON.stringify(resolution));
+  assert.equal(resolution?.status === 'same_as' ? resolution.source : null, 'exact');
+});
+
+test('同图合并建档卡：冲突字段不静默丢（进 notes）、confidence 取高、source_quote 拼接、显示名用 NFKC 写法', async () => {
+  const extraction = extractionOf(
+    participant('Ｔｏｍ Ｗａｎｇ', { company: '甲公司', phone: '111', confidence: 'low' }),
+    participant('Tom Wang', { company: '乙公司', title: '经理', confidence: 'high' }),
+  );
+  const resolutions = await resolveParticipants({ extraction, contacts: [] });
+  const cards = proposeCards(extraction, resolutions, [], NOW);
+  const creates = cards.flatMap((card) => card.type === 'create_contact' ? [card] : []);
+
+  assert.equal(creates.length, 1);
+  const [card] = creates;
+  assert.equal(card?.payload.name, 'Tom Wang');
+  assert.equal(card?.payload.company, '甲公司');
+  assert.equal(card?.payload.phone, '111');
+  assert.equal(card?.payload.title, '经理');
+  assert.match(card?.payload.notes ?? '', /乙公司/u);
+  assert.equal(card?.confidence, 'high');
+  assert.match(card?.source_quote ?? '', /Ｔｏｍ Ｗａｎｇ[\s\S]*Tom Wang/u);
+});
+
+test('同图合并建档卡：一边是 unsure 则整体 unsure，候选取并集', async () => {
+  const contacts: ResolvableContact[] = [
+    { id: 41, canonical_name: 'Tom Wan', aliases: [], company: null },
+  ];
+  const extraction = extractionOf(participant('Tom Wang'), participant('tom  wang'));
+  const resolutions = await resolveParticipants({ extraction, contacts, provider: new AlwaysNewProvider() });
+  resolutions[1] = { ...resolutions[0]!, participant_name: 'tom  wang' } as typeof resolutions[number];
+  const cards = proposeCards(extraction, resolutions, contacts, NOW);
+  const creates = cards.flatMap((card) => card.type === 'create_contact' ? [card] : []);
+
+  assert.equal(creates.length, 1);
+  assert.deepEqual(creates[0]?.disambiguation?.candidates.map((c) => c.contact_id), [41]);
+});
+
+test('全空白的事件参与者名、事实主语、引语发言人在解析时被丢掉/置空，不让整次识别失败', () => {
+  const result = PerceptionResultSchema.parse({
+    participants: [participant('张三')],
+    events: [{
+      kind: 'meeting', title: '饭局', time_text: '', time_iso: null, has_time_signal: false,
+      participant_names: ['张三', '   '], confidence: 'high', source_quote: '饭局',
+    }],
+    facts: [
+      { subject_name: '  ', field: 'company', value: '甲', confidence: 'high', source_quote: 'x' },
+      { subject_name: '张三', field: 'company', value: '乙', confidence: 'high', source_quote: 'y' },
+    ],
+    quotes: [{ speaker_name: ' ', text: '好', source_quote: '好' }],
+  });
+  assert.deepEqual(result.events[0]?.participant_names, ['张三']);
+  assert.deepEqual(result.facts.map((fact) => fact.subject_name), ['张三']);
+  assert.equal(result.quotes[0]?.speaker_name, null);
+});

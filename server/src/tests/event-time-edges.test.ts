@@ -84,3 +84,22 @@ test(
     assert.equal(meetingTimeIso('9月31日下午3点'), null);
   },
 );
+
+test('月日本身不合法才把 time_iso 置 null（2月30日、13月1日、9月32日）', () => {
+  for (const text of ['2月30日下午3点', '13月1日下午3点', '9月32日下午3点', '9月0日下午3点']) {
+    assert.equal(meetingTimeIso(text), null, text);
+  }
+});
+
+test('日期合法只是钟点解析失败：保留模型给的值，不清空', () => {
+  for (const text of ['9月9日下午0点30', '9月9日24点']) {
+    assert.equal(meetingTimeIso(text), MODEL_TIME_ISO, text);
+  }
+});
+
+test('两位年份和今年/明年也算写明年份：不存在的日期返回 null，不挪到后面的闰年', () => {
+  assert.equal(resolveChineseTime('26年2月29日下午3点', NOW), null);
+  assert.equal(resolveChineseTime('今年2月29日下午3点', NOW), null);
+  assert.equal(resolveChineseTime('明年2月29日下午3点', NOW), null);
+  assert.equal(resolveChineseTime('28年2月29日下午3点', NOW), '2028-02-29T15:00:00+08:00');
+});

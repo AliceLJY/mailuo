@@ -7,7 +7,6 @@ import {
 import type { ChatMessage, StructuredOutputProvider } from '../llm/provider.ts';
 import {
   editDistance,
-  normalizeComparableText,
   normalizeContactText,
   normalizeNameKey,
 } from '../text/compare.ts';
@@ -152,7 +151,7 @@ function buildFactsBySubject(extraction: PerceptionResult) {
   const indexed = new Map<string, PerceptionResult['facts']>();
 
   for (const fact of extraction.facts) {
-    const normalizedName = normalizeComparableText(fact.subject_name);
+    const normalizedName = normalizeNameKey(fact.subject_name);
     const facts = indexed.get(normalizedName) ?? [];
     facts.push(fact);
     indexed.set(normalizedName, facts);
@@ -169,7 +168,7 @@ function buildQuotesBySpeaker(extraction: PerceptionResult) {
       continue;
     }
 
-    const normalizedName = normalizeComparableText(quote.speaker_name);
+    const normalizedName = normalizeNameKey(quote.speaker_name);
     const quotes = indexed.get(normalizedName) ?? [];
     quotes.push(quote);
     indexed.set(normalizedName, quotes);
@@ -182,14 +181,14 @@ function formatParticipantContext(
   extraction: PerceptionResult,
   participant: PerceptionResult['participants'][number],
 ): string {
-  const normalizedName = normalizeComparableText(participant.name);
+  const normalizedName = normalizeNameKey(participant.name);
   const factsBySubject = buildFactsBySubject(extraction);
   const quotesBySpeaker = buildQuotesBySpeaker(extraction);
   const relatedFacts = factsBySubject.get(normalizedName) ?? [];
   const relatedQuotes = quotesBySpeaker.get(normalizedName) ?? [];
   const relatedEvents = extraction.events.filter((event) =>
     event.participant_names.some(
-      (participantName) => normalizeComparableText(participantName) === normalizedName,
+      (participantName) => normalizeNameKey(participantName) === normalizedName,
     ),
   );
   const lines = [
@@ -283,6 +282,20 @@ function findExactMatches(
   return matches.filter(
     (contact, index) => matches.findIndex((candidate) => candidate.id === contact.id) === index,
   );
+}
+
+function isLooseOnlyLatinMatch(participantName: string, contact: ResolvableContact): boolean {
+  const strictKey = normalizeNameKey(participantName);
+
+  if (/^\p{Script=Han}+$/u.test(strictKey.replace(/\s+/gu, ''))) {
+    return false;
+  }
+
+  const looseKey = normalizeContactText(participantName);
+  const names = [contact.canonical_name, ...contact.aliases];
+
+  return names.some((name) => normalizeContactText(name) === looseKey)
+    && !names.some((name) => normalizeNameKey(name) === strictKey);
 }
 
 function findNearMatches(
@@ -553,7 +566,7 @@ export async function resolveParticipants({
 
   return Promise.all(
     participants.map(async (participant) => {
-      const normalizedName = normalizeComparableText(participant.name);
+      const normalizedName = normalizeNameKey(participant.name);
 
       const exactMatches = findExactMatches(participant.name, contacts);
 
@@ -606,6 +619,19 @@ export async function resolveParticipants({
       });
 
       if (resolution.decision === 'same_as') {
+        // 模型认同一个人时，若只是「去空格去标点后才相同」的拉丁名（Lin A / LiNa 对 Li Na），
+        // 不直接信，降为 unsure 让用户选；模型认别名（王总 → Tom Wang）不受影响。
+        const chosen = contacts.find((contact) => contact.id === resolution.contact_id);
+        if (chosen && isLooseOnlyLatinMatch(participant.name, chosen)) {
+          return {
+            participant_name: participant.name,
+            normalized_name: normalizedName,
+            status: 'unsure' as const,
+            candidate_ids: [chosen.id],
+            source: 'near_match' as const,
+          };
+        }
+
         return {
           participant_name: participant.name,
           normalized_name: normalizedName,
